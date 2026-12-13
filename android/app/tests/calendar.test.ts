@@ -13,6 +13,11 @@ t('goal day: active time reaches the goal (same test as the in-app goal message)
   assert.equal(Cal.goalReached({ ...day('d', 15), activeMs: 15 * 60000 - 1000 }, 15), false);
   assert.equal(Cal.goalReached(undefined, 15), false);
 });
+t('goalMs: the shared goal threshold is goalMin minutes in milliseconds', () => {
+  assert.equal(Cal.goalMs(15), 15 * 60000); assert.equal(Cal.goalMs(0), 0);
+  assert.equal(Cal.goalReached({ ...day('d', 0), activeMs: Cal.goalMs(15) }, 15), true);
+  assert.equal(Cal.goalReached({ ...day('d', 0), activeMs: Cal.goalMs(15) - 1 }, 15), false);
+});
 t('a goal of 0 or less never marks a day', () => { assert.equal(Cal.goalReached(day('d', 5), 0), false); assert.equal(Cal.dayState(day('d', 5), 0), 'some'); });
 t('day states: goal / some sorting / none', () => {
   assert.equal(Cal.dayState(day('d', 16), 15), 'goal'); assert.equal(Cal.dayState(day('d', 3, 12), 15), 'some');

@@ -122,7 +122,7 @@ function Main() {
   const decide = (id: string, d: L.Decision, from?: 'compare') => {
     mascotBus.react(from === 'compare' ? 'compare' : d);   // Lil reacts the same happy way to every choice
     commit(s => { const r = L.applyDecision(s.decisions, s.history, id, d); const days = L.logDecision(s.days);
-      const before = s.days[L.dayKey(Date.now())]?.activeMs || 0, after = days[L.dayKey(Date.now())].activeMs, goal = s.settings.goalMin * 60000;
+      const before = s.days[L.dayKey(Date.now())]?.activeMs || 0, after = days[L.dayKey(Date.now())].activeMs, goal = Cal.goalMs(s.settings.goalMin);
       if (before < goal && after >= goal) setTimeout(() => say(`${s.settings.goalMin} minutes today. That’s your daily goal.`, 3500), 0);
       return { ...s, ...r, decidedAt: stamp(s.decidedAt, id, d), days, front: s.front.filter(x => x !== id) }; });
     try { Vibration.vibrate(d === 'remove' ? 10 : 5); } catch {}
@@ -262,7 +262,10 @@ function Home(p: { otd: { offset: number; setOffset: (n: number) => void; week: 
   S: Store.Saved; live: L.Media[]; decks: L.Deck[]; byId: Map<string, L.Media>; today: L.DayLog; storage: { total: number; free: number } | null; trash: { supported: boolean; bytes: number; count: number } | null;
   totals: { trash: number; delete: number; label: string }; pile: L.Media[]; pileBytes: number; sortedCount: number; access: Access; loading: boolean; update: UpdateInfo | null; go: (s: Screen) => void; onMoreAccess: () => void }) {
   const { S, today } = p;
-  const goalMs = S.settings.goalMin * 60000, streak = L.streak(S.days), monthDays = L.daysThisMonth(S.days);
+  const goalMs = Cal.goalMs(S.settings.goalMin), streak = L.streak(S.days), monthDays = L.daysThisMonth(S.days);
+  // Home Calendar row: recompute this month's goal-day count only when the saved days, the goal or the month change.
+  const nowYm = Cal.ymOf(Date.now()), calMonth = nowYm.y * 12 + nowYm.m;
+  const calGoalDays = useMemo(() => Cal.monthSummary(Cal.ymOf(Date.now()), S.days, S.settings.goalMin).goalDays, [S.days, S.settings.goalMin, calMonth]);
   const pct = p.live.length ? p.live.filter(m => L.isFinal(S.decisions[m.id])).length / p.live.length : 0;
   const date = new Date(); date.setHours(12, 0, 0, 0); date.setDate(date.getDate() + p.otd.offset);
   const groups = L.onThisDayGroups(p.live, date, p.otd.week ? 3 : 0);
@@ -337,7 +340,7 @@ function Home(p: { otd: { offset: number; setOffset: (n: number) => void; week: 
         <View style={{ flex: 1 }}><Text style={[T.b, { fontWeight: '700' }]}>Stats</Text><Text style={T.s}>{(() => { const a = Stats.summary(Stats.daily(S.removed, S.days)).all; return a.bytes ? `${L.fmtBytes(a.bytes)} moved to trash or deleted · ${L.fmtBytes(a.freedBytes)} fully freed` : 'Space removed per day, and your running total'; })()}</Text></View><Text style={T.h2}>›</Text></Card></Pressable>
       <Pressable onPress={() => p.go({ name: 'calendar' })} testID="open-calendar" accessibilityRole="button" accessibilityLabel="Calendar of goal days"><Card style={{ ...st.row, borderLeftWidth: 3, borderLeftColor: C.acc }}>
         <CalIcon size={22} color={C.acc} />
-        <View style={{ flex: 1, marginLeft: 12 }}><Text style={[T.b, { fontWeight: '700' }]}>Calendar</Text><Text style={T.s}>{(() => { const n = Cal.monthSummary(Cal.ymOf(Date.now()), S.days, S.settings.goalMin).goalDays; return `${n} goal day${n === 1 ? '' : 's'} this month · see every day`; })()}</Text></View><Text style={T.h2}>›</Text></Card></Pressable>
+        <View style={{ flex: 1, marginLeft: 12 }}><Text style={[T.b, { fontWeight: '700' }]}>Calendar</Text><Text style={T.s}>{`${calGoalDays} goal day${calGoalDays === 1 ? '' : 's'} this month · see every day`}</Text></View><Text style={T.h2}>›</Text></Card></Pressable>
       <Pressable onPress={() => p.go({ name: 'months' })} testID="open-months"><Card style={{ ...st.row, borderLeftWidth: 3, borderLeftColor: C.teal }}>
         <View style={{ flex: 1 }}><Text style={[T.b, { fontWeight: '700' }]}>Month by month</Text><Text style={T.s}>{monthsDone} of {ms.length} reviewed · one month at a time</Text></View><Text style={T.h2}>›</Text></Card></Pressable>
       {Object.keys(S.removed).length ? <Pressable onPress={() => p.go({ name: 'removed' })}><Text style={[T.m, { textAlign: 'center', marginVertical: 4 }]}>Removed history · put back from trash ›</Text></Pressable> : null}
@@ -463,14 +466,23 @@ function CalIcon({ size = 22, color }: { size?: number; color: string }) {
 }
 /** Calendar of goal days (read-only). Goal day = active sorting time reached the daily goal (Settings), the same test as the goal message. */
 function CalendarScreen(p: { S: Store.Saved; onBack: () => void }) {
-  const now = Date.now(); const cur = Cal.ymOf(now); const goalMin = p.S.settings.goalMin;
+  // `now` lives in state and is refreshed just after the next local midnight (and whenever the app comes back to the
+  // foreground), so a screen left open past midnight rolls "today" and the month limit over to the new day.
+  const [now, setNow] = useState(() => Date.now()); const cur = Cal.ymOf(now); const goalMin = p.S.settings.goalMin;
+  useEffect(() => {
+    const refresh = () => setNow(Date.now()); // always a new value, so the effect re-arms even if the timer fires a hair early
+    const d = new Date(now); const nextMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+    const timer = setTimeout(refresh, Math.max(1000, nextMidnight - now + 1000));
+    const sub = AppState.addEventListener('change', st => { if (st === 'active') refresh(); });
+    return () => { clearTimeout(timer); sub.remove(); };
+  }, [now]);
   const [ym, setYm] = useState(cur); const [sel, setSel] = useState<string | null>(null);
-  const log = useMemo(() => Stats.daily(p.S.removed, p.S.days, now), [p.S.removed, p.S.days]);
-  const first = useMemo(() => Cal.earliestMonth(p.S.days, log, now), [p.S.days, log]);
+  const log = useMemo(() => Stats.daily(p.S.removed, p.S.days, now), [p.S.removed, p.S.days, now]);
+  const first = useMemo(() => Cal.earliestMonth(p.S.days, log, now), [p.S.days, log, now]);
   const rows = Cal.monthGrid(ym), sum = Cal.monthSummary(ym, p.S.days, goalMin), todayK = L.dayKey(now);
   const canPrev = Cal.ymIndex(ym) > Cal.ymIndex(first), canNext = Cal.ymIndex(ym) < Cal.ymIndex(cur);
   const go = (d: number) => { setYm(Cal.shiftMonth(ym, d)); setSel(null); };
-  const det = sel && sel.startsWith(`${ym.y}-${String(ym.m + 1).padStart(2, '0')}`) ? Cal.dayDetail(sel, p.S.days, log, goalMin) : null;
+  const det = sel ? Cal.dayDetail(sel, p.S.days, log, goalMin) : null; // go() clears sel on a month change, so sel is always in ym
   const dayTime = (k: string) => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d, 12).getTime(); };
   const dot = (state: Cal.DayState, size: number) => ({ width: size, height: size, borderRadius: size / 2, alignItems: 'center' as const, justifyContent: 'center' as const,
     backgroundColor: state === 'goal' ? C.keep : 'transparent', borderWidth: state === 'some' ? 2 : 0, borderColor: C.acc });

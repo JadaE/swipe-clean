@@ -7,7 +7,9 @@ import type { DayStat } from './stats';
 
 export type DayState = 'goal' | 'some' | 'none';
 /** Same rule as the in-app goal toast: active time reached the goal. A goal of 0 or less never counts. */
-export const goalReached = (log: DayLog | undefined, goalMin: number) => !!log && goalMin > 0 && (log.activeMs || 0) >= goalMin * 60000;
+/** The daily goal in milliseconds. The one place `goalMin * 60000` is written; the goal message, Home ring and calendar all use it. */
+export const goalMs = (goalMin: number) => goalMin * 60000;
+export const goalReached = (log: DayLog | undefined, goalMin: number) => !!log && goalMin > 0 && (log.activeMs || 0) >= goalMs(goalMin);
 export function dayState(log: DayLog | undefined, goalMin: number): DayState {
   if (goalReached(log, goalMin)) return 'goal';
   return log && ((log.decided || 0) > 0 || (log.activeMs || 0) > 0) ? 'some' : 'none';
