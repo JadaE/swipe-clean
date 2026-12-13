@@ -13,6 +13,7 @@ import * as L from './src/logic';
 import { native, checkAccess, requestAccess, Access, shareItem } from './src/media';
 import * as Store from './src/store';
 import * as Stats from './src/stats';
+import * as Cal from './src/calendar';
 import * as Trash from './src/trash';
 import { fetchLatest, isNewer, openDownload, UpdateInfo } from './src/update';
 import { setReminder } from './src/reminder';
@@ -22,7 +23,7 @@ import * as Transfer from './src/transfer';
 import { UPDATE_SOURCE_LABEL, UPDATE_CHECK_SHORT, UPDATE_CHECK_LONG } from './src/channel';
 import { mascotBus } from './src/mascot';
 
-type Screen = { name: 'welcome' } | { name: 'access' } | { name: 'home' } | { name: 'swipe'; deck: L.Deck } | { name: 'months' } | { name: 'compare' } | { name: 'pile' } | { name: 'removed' } | { name: 'settings' } | { name: 'about' } | { name: 'stats' } | { name: 'transfer' };
+type Screen = { name: 'welcome' } | { name: 'access' } | { name: 'home' } | { name: 'swipe'; deck: L.Deck } | { name: 'months' } | { name: 'compare' } | { name: 'pile' } | { name: 'removed' } | { name: 'settings' } | { name: 'about' } | { name: 'stats' } | { name: 'calendar' } | { name: 'transfer' };
 const BATCH = 250;
 
 export default function App() {
@@ -121,7 +122,7 @@ function Main() {
   const decide = (id: string, d: L.Decision, from?: 'compare') => {
     mascotBus.react(from === 'compare' ? 'compare' : d);   // Lil reacts the same happy way to every choice
     commit(s => { const r = L.applyDecision(s.decisions, s.history, id, d); const days = L.logDecision(s.days);
-      const before = s.days[L.dayKey(Date.now())]?.activeMs || 0, after = days[L.dayKey(Date.now())].activeMs, goal = s.settings.goalMin * 60000;
+      const before = s.days[L.dayKey(Date.now())]?.activeMs || 0, after = days[L.dayKey(Date.now())].activeMs, goal = Cal.goalMs(s.settings.goalMin);
       if (before < goal && after >= goal) setTimeout(() => say(`${s.settings.goalMin} minutes today. That’s your daily goal.`, 3500), 0);
       return { ...s, ...r, decidedAt: stamp(s.decidedAt, id, d), days, front: s.front.filter(x => x !== id) }; });
     try { Vibration.vibrate(d === 'remove' ? 10 : 5); } catch {}
@@ -154,6 +155,7 @@ function Main() {
       case 'transfer': return <TransferScreen S={S} commit={commit} say={say} onBack={() => setScreen({ name: 'settings' })} />;
       case 'about': return <About S={S} onBack={() => setScreen({ name: 'home' })} />;
       case 'stats': return <StatsScreen S={S} storage={storage} say={say} untracked={untracked} onOpen={checkTrash} onBack={() => setScreen({ name: 'home' })} />;
+      case 'calendar': return <CalendarScreen S={S} onBack={() => setScreen({ name: 'home' })} />;
       case 'months': return <MonthsScreen live={live} S={S} commit={commit} go={setScreen} onBack={() => setScreen({ name: 'home' })} />;
       case 'compare': return <CompareScreen live={live} S={S} onDecide={(id, d) => decide(id, d, 'compare')} onUndo={undo} onBack={() => setScreen({ name: 'home' })} />;
       default: return <Home otd={{ offset: otdOffset, setOffset: setOtdOffset, week: otdWeek, setWeek: setOtdWeek }} more={{ open: moreOpen, setOpen: setMoreOpen }} S={S} live={live} decks={decks} byId={byId} today={today} storage={storage} trash={trash} totals={totals} pile={pile} pileBytes={pileBytes} sortedCount={sortedCount}
@@ -260,7 +262,10 @@ function Home(p: { otd: { offset: number; setOffset: (n: number) => void; week: 
   S: Store.Saved; live: L.Media[]; decks: L.Deck[]; byId: Map<string, L.Media>; today: L.DayLog; storage: { total: number; free: number } | null; trash: { supported: boolean; bytes: number; count: number } | null;
   totals: { trash: number; delete: number; label: string }; pile: L.Media[]; pileBytes: number; sortedCount: number; access: Access; loading: boolean; update: UpdateInfo | null; go: (s: Screen) => void; onMoreAccess: () => void }) {
   const { S, today } = p;
-  const goalMs = S.settings.goalMin * 60000, streak = L.streak(S.days), monthDays = L.daysThisMonth(S.days);
+  const goalMs = Cal.goalMs(S.settings.goalMin), streak = L.streak(S.days), monthDays = L.daysThisMonth(S.days);
+  // Home Calendar row: recompute this month's goal-day count only when the saved days, the goal or the month change.
+  const nowYm = Cal.ymOf(Date.now()), calMonth = nowYm.y * 12 + nowYm.m;
+  const calGoalDays = useMemo(() => Cal.monthSummary(Cal.ymOf(Date.now()), S.days, S.settings.goalMin).goalDays, [S.days, S.settings.goalMin, calMonth]);
   const pct = p.live.length ? p.live.filter(m => L.isFinal(S.decisions[m.id])).length / p.live.length : 0;
   const date = new Date(); date.setHours(12, 0, 0, 0); date.setDate(date.getDate() + p.otd.offset);
   const groups = L.onThisDayGroups(p.live, date, p.otd.week ? 3 : 0);
@@ -333,6 +338,9 @@ function Home(p: { otd: { offset: number; setOffset: (n: number) => void; week: 
       </View>
       <Pressable onPress={() => p.go({ name: 'stats' })} testID="open-stats"><Card style={{ ...st.row, borderLeftWidth: 3, borderLeftColor: C.keep }}>
         <View style={{ flex: 1 }}><Text style={[T.b, { fontWeight: '700' }]}>Stats</Text><Text style={T.s}>{(() => { const a = Stats.summary(Stats.daily(S.removed, S.days)).all; return a.bytes ? `${L.fmtBytes(a.bytes)} moved to trash or deleted · ${L.fmtBytes(a.freedBytes)} fully freed` : 'Space removed per day, and your running total'; })()}</Text></View><Text style={T.h2}>›</Text></Card></Pressable>
+      <Pressable onPress={() => p.go({ name: 'calendar' })} testID="open-calendar" accessibilityRole="button" accessibilityLabel="Calendar of goal days"><Card style={{ ...st.row, borderLeftWidth: 3, borderLeftColor: C.acc }}>
+        <CalIcon size={22} color={C.acc} />
+        <View style={{ flex: 1, marginLeft: 12 }}><Text style={[T.b, { fontWeight: '700' }]}>Calendar</Text><Text style={T.s}>{`${calGoalDays} goal day${calGoalDays === 1 ? '' : 's'} this month · see every day`}</Text></View><Text style={T.h2}>›</Text></Card></Pressable>
       <Pressable onPress={() => p.go({ name: 'months' })} testID="open-months"><Card style={{ ...st.row, borderLeftWidth: 3, borderLeftColor: C.teal }}>
         <View style={{ flex: 1 }}><Text style={[T.b, { fontWeight: '700' }]}>Month by month</Text><Text style={T.s}>{monthsDone} of {ms.length} reviewed · one month at a time</Text></View><Text style={T.h2}>›</Text></Card></Pressable>
       {Object.keys(S.removed).length ? <Pressable onPress={() => p.go({ name: 'removed' })}><Text style={[T.m, { textAlign: 'center', marginVertical: 4 }]}>Removed history · put back from trash ›</Text></Pressable> : null}
@@ -448,6 +456,73 @@ function SwipeScreen(p: { deck?: L.Deck; S: Store.Saved; byId: Map<string, L.Med
       </View>
       <Text style={[T.s, { textAlign: 'center', marginBottom: 6 }]}>← Remove pile · ⏱ Decide later · ⇪ Share · Keep on phone →</Text>
     </LinearGradient>
+  );
+}
+
+/** Small calendar glyph (drawn, so it looks the same on every phone and in both themes). */
+function CalIcon({ size = 22, color }: { size?: number; color: string }) {
+  return <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+    <Path d="M4 6.5h16v13H4z" /><Path d="M4 10.5h16" /><Path d="M8 3.5v4M16 3.5v4" /><Path d="M8.5 14.5h1M12 14.5h1M15.5 14.5h1" /></Svg>;
+}
+/** Calendar of goal days (read-only). Goal day = active sorting time reached the daily goal (Settings), the same test as the goal message. */
+function CalendarScreen(p: { S: Store.Saved; onBack: () => void }) {
+  // `now` lives in state and is refreshed just after the next local midnight (and whenever the app comes back to the
+  // foreground), so a screen left open past midnight rolls "today" and the month limit over to the new day.
+  const [now, setNow] = useState(() => Date.now()); const cur = Cal.ymOf(now); const goalMin = p.S.settings.goalMin;
+  useEffect(() => {
+    const refresh = () => setNow(Date.now()); // always a new value, so the effect re-arms even if the timer fires a hair early
+    const d = new Date(now); const nextMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+    const timer = setTimeout(refresh, Math.max(1000, nextMidnight - now + 1000));
+    const sub = AppState.addEventListener('change', st => { if (st === 'active') refresh(); });
+    return () => { clearTimeout(timer); sub.remove(); };
+  }, [now]);
+  const [ym, setYm] = useState(cur); const [sel, setSel] = useState<string | null>(null);
+  const log = useMemo(() => Stats.daily(p.S.removed, p.S.days, now), [p.S.removed, p.S.days, now]);
+  const first = useMemo(() => Cal.earliestMonth(p.S.days, log, now), [p.S.days, log, now]);
+  const rows = Cal.monthGrid(ym), sum = Cal.monthSummary(ym, p.S.days, goalMin), todayK = L.dayKey(now);
+  const canPrev = Cal.ymIndex(ym) > Cal.ymIndex(first), canNext = Cal.ymIndex(ym) < Cal.ymIndex(cur);
+  const go = (d: number) => { setYm(Cal.shiftMonth(ym, d)); setSel(null); };
+  const det = sel ? Cal.dayDetail(sel, p.S.days, log, goalMin) : null; // go() clears sel on a month change, so sel is always in ym
+  const dayTime = (k: string) => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d, 12).getTime(); };
+  const dot = (state: Cal.DayState, size: number) => ({ width: size, height: size, borderRadius: size / 2, alignItems: 'center' as const, justifyContent: 'center' as const,
+    backgroundColor: state === 'goal' ? C.keep : 'transparent', borderWidth: state === 'some' ? 2 : 0, borderColor: C.acc });
+  return (
+    <View style={{ flex: 1 }}>
+    <TopBar S={p.S} left={<><Back onPress={p.onBack} /><Stat label="Goal days" value={String(sum.goalDays)} /></>} />
+    <Heading title="Calendar" sub="Days you reached your daily goal" />
+    <ScrollView contentContainerStyle={[st.pad, { paddingTop: 0 }]}>
+      <Card>
+        <View style={st.row}>
+          <Pressable testID="cal-prev" accessibilityLabel="Previous month" disabled={!canPrev} onPress={() => go(-1)} style={[st.arrow, !canPrev && { opacity: 0.3 }]}><Text style={T.h2}>‹</Text></Pressable>
+          <View style={{ flex: 1, alignItems: 'center' }}><Text testID="cal-title" style={[T.h2, { fontSize: 20 }]}>{Cal.monthTitle(ym)}</Text>
+            <Text style={T.s}>{sum.goalDays} goal day{sum.goalDays === 1 ? '' : 's'}{sum.someDays ? ` · ${sum.someDays} other day${sum.someDays === 1 ? '' : 's'} with sorting` : ''}</Text></View>
+          <Pressable testID="cal-next" accessibilityLabel="Next month" disabled={!canNext} onPress={() => go(1)} style={[st.arrow, !canNext && { opacity: 0.3 }]}><Text style={T.h2}>›</Text></Pressable>
+        </View>
+        <View style={[st.row, { marginTop: 12 }]}>{Cal.WEEKDAYS.map((w, i) => <Text key={i} style={[T.s, { flex: 1, textAlign: 'center' }]}>{w}</Text>)}</View>
+        {rows.map((r, ri) => <View key={ri} style={[st.row, { marginTop: 4 }]}>{r.map((k, ci) => {
+          if (!k) return <View key={ci} style={{ flex: 1, height: 42 }} />;
+          const state = Cal.dayState(p.S.days[k], goalMin), n = +k.slice(8), isSel = k === sel;
+          return <Pressable key={ci} testID={'cal-day-' + k} onPress={() => setSel(isSel ? null : k)} style={{ flex: 1, height: 42, alignItems: 'center', justifyContent: 'center' }}
+            accessibilityLabel={`${L.fmtDay(dayTime(k))}: ${state === 'goal' ? 'goal reached' : state === 'some' ? 'some sorting, goal not reached' : 'no sorting'}`}>
+            <View style={[dot(state, 36), k === todayK && state !== 'some' && { borderWidth: 2, borderColor: C.ink }, isSel && { borderWidth: 3, borderColor: C.ink }]}>
+              <Text style={{ color: state === 'goal' ? C.onAcc : C.ink, fontSize: 14, fontWeight: state === 'goal' || k === todayK ? '700' : '400' }}>{n}</Text></View>
+          </Pressable>; })}</View>)}
+      </Card>
+      <Card>
+        <Text style={[T.m, { marginBottom: 6 }]}>Key</Text>
+        <View style={[st.row, { marginVertical: 3 }]}><View style={dot('goal', 22)}><Text style={{ color: C.onAcc, fontSize: 11, fontWeight: '700' }}>1</Text></View><Text style={[T.b, { marginLeft: 10, flex: 1 }]}>Goal reached ({goalMin} min or more of sorting)</Text></View>
+        <View style={[st.row, { marginVertical: 3 }]}><View style={dot('some', 22)}><Text style={{ color: C.ink, fontSize: 11 }}>1</Text></View><Text style={[T.b, { marginLeft: 10, flex: 1 }]}>Some sorting, under the goal</Text></View>
+        <View style={[st.row, { marginVertical: 3 }]}><View style={dot('none', 22)}><Text style={{ color: C.ink, fontSize: 11 }}>1</Text></View><Text style={[T.b, { marginLeft: 10, flex: 1 }]}>No sorting</Text></View>
+        <Text style={[T.s, { marginTop: 6 }]}>Uses your current daily goal from Settings. Tap a day for details.</Text>
+      </Card>
+      {det ? <View testID="cal-detail"><Card>
+        <Text style={[T.b, { fontWeight: '700' }]}>{L.fmtDay(dayTime(det.key))}</Text>
+        <Text style={T.b}>{det.state === 'goal' ? 'Goal reached' : det.state === 'some' ? 'Some sorting, under the goal' : 'No sorting recorded'}</Text>
+        {det.state !== 'none' ? <Text style={T.m}>{det.sorted} sorted · {det.minutes} of {goalMin} min</Text> : null}
+        <Text style={[T.m, { marginTop: 2 }]}>{det.hasRemoval ? `${L.fmtBytes(det.removedBytes)} moved to trash or deleted (${det.photos} photo${det.photos === 1 ? '' : 's'}, ${det.videos} video${det.videos === 1 ? '' : 's'})` : 'No removals recorded'}</Text>
+      </Card></View> : null}
+    </ScrollView>
+    </View>
   );
 }
 
