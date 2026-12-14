@@ -17,6 +17,8 @@ export const native = Native as null | {
   exportCsv(name: string, content: string, share: boolean): Promise<string>;
   saveDocument(name: string, content: string): Promise<string>;      // Android "save as" picker; "" = cancelled
   openDocument(maxBytes: number): Promise<string | null>;            // Android file picker, read-only; null = cancelled
+  downloadApk(url: string, sha256: string): Promise<string>;         // update: https download into the app's own cache; result is checked in JS (installer.ts)
+  installApk(): Promise<string>;                                     // update: opens Android's installer for the one verified file
 };
 export type Access = 'full' | 'partial' | 'denied';
 const P = {

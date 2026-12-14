@@ -9,7 +9,9 @@ case "$SLUG$INST$UPD" in *YOUR*|"") echo "REFUSING: config has placeholder or mi
 . "$D/tools/site-check.sh"   # sets SITE = android.publishSiteDir; refuses unless it is the existing, populated site folder
 V=$(node -e "console.log(require('$D/app/app.json').expo.version)"); VC=$(node -e "console.log(require('$D/app/app.json').expo.android.versionCode)")
 APK=SwipeClean-v$V.apk; cp $D/dist/$APK $SITE/$INST/
-SHA=$(sha256sum $D/dist/$APK | cut -c1-16); SIZE=$(du -m $D/dist/$APK | cut -f1)
+HEX=$(sha256sum -b $D/dist/$APK | awk '{print tolower($1)}'); [[ "$HEX" =~ ^[0-9a-f]{64}$ ]] || { echo "REFUSING: could not hash the APK" >&2; exit 1; }
+printf '%s  %s\n' "$HEX" "$APK" > $SITE/$INST/$APK.sha256   # sidecar for people; the app reads the sha256 field of version.json
+SHA=${HEX:0:16}; SIZE=$(du -m $D/dist/$APK | cut -f1)
 cp $D/tools/site-icon.png $SITE/$INST/icon.png   # app icon (192 px) for the favicon and page header
 SHOTS=""; if ls $D/screens/site/*.png >/dev/null 2>&1; then mkdir -p $SITE/$INST/shots; cp $D/screens/site/*.png $SITE/$INST/shots/; for f in $SITE/$INST/shots/*.png; do n=$(basename $f); SHOTS+="<a href=\"shots/$n\"><img loading=lazy src=\"shots/$n\" alt=\"\"></a>"; done; fi
 cat > $SITE/$INST/index.html <<H
@@ -37,5 +39,5 @@ ${SHOTS:+<div class="card"><b>Screens</b><div class="grid" style="margin-top:8px
 <p class="small">Android 11+ to remove (sorting works on Android 7+) · package com.jada.swipeclean · v$V · SHA-256 starts $SHA · built $(TZ=UTC date '+%a %b %-d, %H:%M UTC')</p>
 </main></body></html>
 H
-printf '{"versionCode":%s,"versionName":"%s","apkUrl":"https://%s.here.now/%s/%s","notes":"%s"}\n' "$VC" "$V" "$SLUG" "$INST" "$APK" "${NOTES:-}" > $SITE/$UPD/version.json
+printf '{"versionCode":%s,"versionName":"%s","apkUrl":"https://%s.here.now/%s/%s","sha256":"%s","notes":"%s"}\n' "$VC" "$V" "$SLUG" "$INST" "$APK" "$HEX" "${NOTES:-}" > $SITE/$UPD/version.json
 echo staged $V

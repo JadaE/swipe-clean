@@ -2,7 +2,8 @@
 // SC_FLAVOR=personal. The store build never imports it. The update-file address comes only from
 // the gitignored channel.generated.json (written from config.local.json), never from code in git.
 import generated from './channel.generated.json';
-import { LATEST_URL, parseRelease, parseVersion, fetchUpdateJson, UpdateInfo } from './release';
+import { LATEST_URL, DOWNLOAD_PREFIX, parseRelease, parseVersion, fetchUpdateJson, UpdateInfo } from './release';
+import { parseSha256 } from './apkIntegrity';
 export type { UpdateInfo };
 
 const g = generated as { privateSlug?: string; privateUpdatePath?: string };
@@ -13,11 +14,14 @@ export const UPDATE_SOURCE_LABEL = PRIVATE_UPDATE_URL ? 'Updates come from your 
 export const UPDATE_CHECK_SHORT = PRIVATE_UPDATE_URL ? 'to check your private install page for app updates' : 'to check GitHub for app updates';
 export const UPDATE_CHECK_LONG = PRIVATE_UPDATE_URL ? 'a once-a-day check of your private install page' : 'a once-a-day check of the app’s public release page on GitHub';
 
-/** version.json ({versionCode, versionName, apkUrl, notes}); the APK link must be on the same site. */
+/** The only place an update APK may be downloaded from: the private site when configured, else this app's GitHub release assets. */
+export const isAllowedApkUrl = (u: string) => u.startsWith(PRIVATE_SITE ?? DOWNLOAD_PREFIX);
+
+/** version.json ({versionCode, versionName, apkUrl, sha256, notes}); the APK link must be on the same site. A missing or malformed sha256 gives sha256: null (announced, never installed). */
 export function parseChannelFile(j: any, site: string): UpdateInfo | null {
   if (!j || !Number.isInteger(j.versionCode) || typeof j.apkUrl !== 'string' || !j.apkUrl.startsWith(site)) return null;
   const v = parseVersion(j.versionName); if (!v) return null;
-  return { versionName: v.join('.'), apkUrl: j.apkUrl, notes: String(j.notes || '').slice(0, 400) };
+  return { versionName: v.join('.'), apkUrl: j.apkUrl, sha256: typeof j.sha256 === 'string' ? parseSha256(j.sha256) : null, notes: String(j.notes || '').slice(0, 400) };
 }
 
 /** loud=false (the daily check): never throws. loud=true (the Settings button): throws when offline, so it can say so. */

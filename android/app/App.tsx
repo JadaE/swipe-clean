@@ -15,7 +15,8 @@ import * as Store from './src/store';
 import * as Stats from './src/stats';
 import * as Cal from './src/calendar';
 import * as Trash from './src/trash';
-import { fetchLatest, isNewer, openDownload, UpdateInfo } from './src/update';
+import { fetchLatest, isNewer, isInstallable, downloadAndInstall, UpdateInfo } from './src/update';
+import { MSG as UPDATE_MSG } from './src/installer';
 import { setReminder } from './src/reminder';
 import { VERSION_NAME } from './src/version';
 import { Mascot } from './src/Mascot';
@@ -159,7 +160,7 @@ function Main() {
       case 'months': return <MonthsScreen live={live} S={S} commit={commit} go={setScreen} onBack={() => setScreen({ name: 'home' })} />;
       case 'compare': return <CompareScreen live={live} S={S} onDecide={(id, d) => decide(id, d, 'compare')} onUndo={undo} onBack={() => setScreen({ name: 'home' })} />;
       default: return <Home otd={{ offset: otdOffset, setOffset: setOtdOffset, week: otdWeek, setWeek: setOtdWeek }} more={{ open: moreOpen, setOpen: setMoreOpen }} S={S} live={live} decks={decks} byId={byId} today={today} storage={storage} trash={trash} totals={totals} pile={pile} pileBytes={pileBytes} sortedCount={sortedCount}
-        access={access} loading={loading || items === null} update={update} go={setScreen}
+        access={access} loading={loading || items === null} update={update} say={say} go={setScreen}
         onMoreAccess={async () => { const a = await requestAccess(); setAccess(a); loadMedia(); }} />;
     }
   })();
@@ -239,7 +240,7 @@ function Welcome({ onDone }: { onDone: () => void }) {
       <Text style={[T.h1, { marginTop: 12 }]}>Swipe Clean</Text>
       <Text style={[T.b, { color: C.mut, marginVertical: 8 }]}>Go through your phone’s photos and videos at your own pace. Swipe right to keep, left to put it on your Remove pile. You decide every single one. The app never picks for you.</Text>
       <BackupNotice />
-      <Card><Text style={T.b}>Nothing leaves your phone unless you tap ⇪ Share and pick an app yourself. The only time it goes online is {UPDATE_CHECK_SHORT}.</Text></Card>
+      <Card><Text style={T.b}>Nothing leaves your phone unless you tap ⇪ Share and pick an app yourself. The only time it goes online is {UPDATE_CHECK_SHORT}, or to download an update when you tap Download.</Text></Card>
       <Btn kind="pri" title="I understand. Continue" onPress={onDone} testID="welcome-continue" />
     </ScrollView>
   );
@@ -260,7 +261,7 @@ function GradCard({ children, colors = G.ring, style }: { children: React.ReactN
 }
 function Home(p: { otd: { offset: number; setOffset: (n: number) => void; week: boolean; setWeek: (b: boolean) => void }; more: { open: boolean; setOpen: (b: boolean) => void };
   S: Store.Saved; live: L.Media[]; decks: L.Deck[]; byId: Map<string, L.Media>; today: L.DayLog; storage: { total: number; free: number } | null; trash: { supported: boolean; bytes: number; count: number } | null;
-  totals: { trash: number; delete: number; label: string }; pile: L.Media[]; pileBytes: number; sortedCount: number; access: Access; loading: boolean; update: UpdateInfo | null; go: (s: Screen) => void; onMoreAccess: () => void }) {
+  totals: { trash: number; delete: number; label: string }; pile: L.Media[]; pileBytes: number; sortedCount: number; access: Access; loading: boolean; update: UpdateInfo | null; say: (m: string) => void; go: (s: Screen) => void; onMoreAccess: () => void }) {
   const { S, today } = p;
   const goalMs = Cal.goalMs(S.settings.goalMin), streak = L.streak(S.days), monthDays = L.daysThisMonth(S.days);
   // Home Calendar row: recompute this month's goal-day count only when the saved days, the goal or the month change.
@@ -282,7 +283,7 @@ function Home(p: { otd: { offset: number; setOffset: (n: number) => void; week: 
       right={<><Pressable onPress={() => p.go({ name: 'settings' })} style={st.chip} accessibilityLabel="Settings"><Text style={T.m}>⚙︎</Text></Pressable>
         <Pressable onPress={() => p.go({ name: 'about' })} style={st.chip}><Text style={T.m}>Privacy</Text></Pressable></>} />
     <ScrollView contentContainerStyle={[st.pad, { paddingTop: 4 }]}>
-      {p.update ? <Card style={{ borderColor: C.acc, borderWidth: 1 }}><Text style={T.b}>Version {p.update.versionName} is available.</Text><Btn title="Download update" kind="pri" onPress={() => openDownload(p.update!)} /></Card> : null}
+      {p.update ? <Card style={{ borderColor: C.acc, borderWidth: 1 }}><Text style={T.b}>Version {p.update.versionName} is available.</Text><UpdateBtn u={p.update} title="Download update" say={p.say} /></Card> : null}
       {p.access === 'partial' ? <Card><Text style={T.b}>You’ve given access to some photos and videos only.</Text><Btn title="Choose more" onPress={p.onMoreAccess} /></Card> : null}
 
       {/* HOME DECK: On this day */}
@@ -751,6 +752,15 @@ function TransferScreen(p: { S: Store.Saved; commit: (f: (s: Store.Saved) => Sto
   );
 }
 
+/** Download button for an update: the app fetches the file itself, checks its SHA-256, and only then opens Android's installer. */
+function UpdateBtn(p: { u: UpdateInfo; title: string; say: (m: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  if (!isInstallable(p.u)) return <Text style={T.s}>{UPDATE_MSG.unverified}</Text>;
+  return <Btn title={busy ? 'Downloading and verifying…' : p.title} kind="pri" disabled={busy} onPress={async () => {
+    setBusy(true);
+    try { p.say((await downloadAndInstall(p.u)).message); } finally { setBusy(false); }
+  }} />;
+}
 function SettingsScreen(p: { S: Store.Saved; onTransfer: () => void; update: UpdateInfo | null; setUpdate: (u: UpdateInfo | null) => void; onBack: () => void; commit: (f: (s: Store.Saved) => Store.Saved) => void; say: (m: string) => void; onClear: () => void }) {
   const s = p.S.settings; const set = (patch: Partial<Store.Settings>) => p.commit(x => ({ ...x, settings: { ...x.settings, ...patch } }));
   const [checking, setChecking] = useState(false);
@@ -789,8 +799,8 @@ function SettingsScreen(p: { S: Store.Saved; onTransfer: () => void; update: Upd
       <Card><Text style={T.b}>“Recent” caution</Text><Text style={T.s}>Shows a note on items newer than this, since Google Photos may not have backed them up yet. It’s only a date check. The app can’t see backup status.</Text>
         <View style={[st.row, { flexWrap: 'wrap', marginTop: 6 }]}>{[0, 7, 14, 30, 60].map(v => <Opt key={v} v={v} cur={s.cautionDays} on={v => set({ cautionDays: v })} label={v ? v + ' days' : 'Off'} />)}</View></Card>
       <Card><Text style={T.b}>App version {VERSION_NAME}</Text>
-        <Btn title={checking ? 'Checking…' : 'Check for updates'} disabled={checking} onPress={async () => { setChecking(true); try { const u = await fetchLatest(true); if (isNewer(u)) { p.setUpdate(u); p.say('Version ' + u!.versionName + ' is available.'); } else p.say('You have the latest version.'); } catch { p.say('Couldn’t check right now. Are you online?'); } setChecking(false); }} />
-        {p.update ? <Btn kind="pri" title={'Download ' + p.update.versionName} onPress={() => openDownload(p.update!)} /> : null}</Card>
+        <Btn title={checking ? 'Checking…' : 'Check for updates'} disabled={checking} onPress={async () => { setChecking(true); try { const u = await fetchLatest(true); if (isNewer(u)) { p.setUpdate(u); p.say(isInstallable(u) ? 'Version ' + u!.versionName + ' is available.' : 'Version ' + u!.versionName + ' is available, but it couldn’t be verified, so it can’t be installed from here. Try again later.'); } else p.say('You have the latest version.'); } catch { p.say('Couldn’t check right now. Are you online?'); } setChecking(false); }} />
+        {p.update ? <UpdateBtn u={p.update} title={'Download ' + p.update.versionName} say={p.say} /> : null}</Card>
       <Card><Text style={T.b}>Move your data</Text>
         <Text style={T.s}>Save your choices and stats to a file, or add them from a file saved by another copy of Swipe Clean. Only app data, never photos.</Text>
         <Btn title="Export or import…" onPress={p.onTransfer} testID="open-transfer" /></Card>
@@ -806,7 +816,7 @@ function About({ S, onBack }: { S: Store.Saved; onBack: () => void }) {
     <Heading title="About & privacy" />
     <ScrollView contentContainerStyle={[st.pad, { paddingTop: 0 }]}>
       <Card><Text style={T.b}><Text style={{ fontWeight: '700' }}>You decide everything.</Text> Every photo and video starts undecided. The app never suggests, flags or pre-selects anything. Decks are just different ways to sort and group.</Text></Card>
-      <Card><Text style={T.b}><Text style={{ fontWeight: '700' }}>Nothing leaves your phone.</Text> Photos and videos are read from the phone itself and never uploaded. ⇪ Share opens Android’s share sheet for one item, and it goes only where you send it. The only internet use is {UPDATE_CHECK_LONG}, to tell you when there’s an update. It sends nothing about you or your photos, and needs no account.</Text></Card>
+      <Card><Text style={T.b}><Text style={{ fontWeight: '700' }}>Nothing leaves your phone.</Text> Photos and videos are read from the phone itself and never uploaded. ⇪ Share opens Android’s share sheet for one item, and it goes only where you send it. The only internet use is {UPDATE_CHECK_LONG}, to tell you when there’s an update, and the update file itself if you tap Download. It sends nothing about you or your photos, and needs no account.</Text></Card>
       <Card><Text style={T.b}><Text style={{ fontWeight: '700' }}>Removing is always your call.</Text> The app can only ask Android to remove items. Android shows its own confirmation, and nothing happens unless you tap Allow. “Move to trash” can be undone for about 30 days.</Text></Card>
       <BackupNotice />
       <Card><Text style={T.b}><Text style={{ fontWeight: '700' }}>Swipe Clean v{VERSION_NAME}</Text> by JC AiPPs. {UPDATE_SOURCE_LABEL}</Text></Card>
