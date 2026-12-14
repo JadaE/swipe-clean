@@ -17,6 +17,9 @@ if jq -e --arg s "$SLUG" '(.neverPublishTo//[]) | index($s)' "$CFG" >/dev/null |
 . "$D/tools/site-check.sh"
 APKF=$(jq -r '.apkUrl//empty' "$SITE/$UPD/version.json" 2>/dev/null | sed 's#.*/##')
 [ -n "$APKF" ] && [ -f "$SITE/$INST/$APKF" ] || die "version.json is missing or points at an APK that is not in the install folder (run tools/make_site.sh first)"
+# update hash: the staged APK, its .sha256 file and version.json's sha256 must all agree (the app refuses an update without a matching hash)
+WANT=$(jq -r '.sha256//empty' "$SITE/$UPD/version.json"); HAVE=$(sha256sum -b "$SITE/$INST/$APKF" | awk '{print tolower($1)}'); SIDE=$(awk '{print tolower($1)}' "$SITE/$INST/$APKF.sha256" 2>/dev/null | head -1)
+[[ "$WANT" =~ ^[0-9a-f]{64}$ ]] && [ "$WANT" = "$HAVE" ] && [ "$SIDE" = "$HAVE" ] || die "update hash check failed: version.json sha256, $APKF.sha256 and the staged APK must all match (run tools/make_site.sh again)"
 [ -f "$SITE/index.html" ] && grep -q noindex "$SITE/index.html" || die "root index.html lacks noindex"
 KEYVAL="${HERENOW_API_KEY:-$(cat "$HOME/.herenow/credentials" 2>/dev/null || true)}"
 if [ -n "$KEYVAL" ] && grep -rqF -- "$KEYVAL" "$SITE"; then die "API key found in site files"; fi

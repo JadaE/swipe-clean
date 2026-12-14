@@ -25,7 +25,7 @@ import java.io.FileOutputStream
  * - Reads metadata (size, duration, folder, date taken, dimensions) and makes small thumbnails on-device.
  * - Removal ONLY via Android's own confirmation dialog: MediaStore.createTrashRequest (recoverable)
  *   or MediaStore.createDeleteRequest (permanent). Nothing is removed unless the user taps Allow.
- * No network code here.
+ * Network use: only ApkUpdate, the in-app update download (a link and expected hash from JS, https only, into this app's cache).
  */
 class SwipeCleanMediaModule : Module() {
   private var pending: Promise? = null
@@ -277,6 +277,12 @@ class SwipeCleanMediaModule : Module() {
       try { appContext.throwingActivity.startActivityForResult(i, REQ_OPEN) }
       catch (e: Exception) { pendingOpen = null; promise.reject("LAUNCH", e.message ?: "Could not open the file picker", e) }
     }.runOnQueue(Queues.MAIN)
+
+    /** In-app update, step 1: download over https into the app's own cache and keep the file only if its SHA-256 and signer match. See ApkUpdate. */
+    AsyncFunction("downloadApk") { url: String, sha256: String -> ApkUpdate.download(requireNotNull(appContext.reactContext), url, sha256) }
+    /** In-app update, step 2: open Android's installer for the file step 1 kept. The user still confirms. */
+    AsyncFunction("installApk") { ApkUpdate.install(requireNotNull(appContext.reactContext)) }
+    OnCreate { appContext.reactContext?.let { ApkUpdate.clear(it) } }
 
     OnActivityResult { _, payload ->
       when (payload.requestCode) {

@@ -17,13 +17,19 @@ ROOT=$(cd "$(dirname "$0")" && pwd); APP=$ROOT/app; REPO=$(cd "$ROOT/.." && pwd)
 CFG=$REPO/config.local.json; [ -f "$CFG" ] || CFG=$REPO/config.example.json
 FLAVOR=${SC_FLAVOR:-store}; export SC_FLAVOR=$FLAVOR
 case "$FLAVOR" in store) unset SC_PACKAGE;; personal) export SC_PACKAGE=$(jq -r '.android.personalPackage//"com.jada.swipeclean"' "$CFG");; *) echo "SC_FLAVOR must be store or personal" >&2; exit 1;; esac
+# Release gate: a signed build is either a release build from a clean checkout of the tag (SC_RELEASE_TAG=vX.Y.Z), or an explicitly
+# marked test build (SC_TEST_BUILD=1; the file is named ...-test.apk and must never be published). Anything else is refused.
+if [ -n "${SC_RELEASE_TAG:-}" ]; then bash $ROOT/tools/check-clean-tag.sh "$SC_RELEASE_TAG" || exit 1; SUFFIX=
+elif [ "${SC_TEST_BUILD:-}" = 1 ]; then SUFFIX=-test; echo "TEST BUILD (not a release): output is named SwipeClean-v<version>-test.apk" >&2
+else echo "REFUSING: set SC_RELEASE_TAG=vX.Y.Z to build a release from a clean checkout of that tag, or SC_TEST_BUILD=1 for a test build" >&2; exit 1; fi
 bash $ROOT/tools/gen-channel.sh
 cd $APP
 AJ=$(node -e "const a=require('./app.json').expo;console.log(a.version+':'+a.android.versionCode)")
 VT=$(node -e "const s=require('fs').readFileSync('src/version.ts','utf8');console.log(s.match(/VERSION_NAME = '([^']+)'/)[1]+':'+s.match(/VERSION_CODE = (\\d+)/)[1])")
 [ "$AJ" = "$VT" ] || { echo "Version mismatch: app.json $AJ vs src/version.ts $VT" >&2; exit 1; }
 V=${AJ%%:*}
-npx tsc --noEmit -p . && npx tsx tests/transfer.test.ts | tail -1 && npx tsx tests/logic.test.ts | tail -1 && npx tsx tests/stats.test.ts | tail -1 && TZ=Pacific/Auckland npx tsx tests/stats.test.ts | tail -1 && npx tsx tests/trash.test.ts | tail -1 && TZ=Pacific/Auckland npx tsx tests/trash.test.ts | tail -1 && npx tsx tests/mascot.test.ts | tail -1 && npx tsx tests/theme.test.ts | tail -1 && npx tsx tests/update.test.ts | tail -1 && npx tsx tests/calendar.test.ts | tail -1 && TZ=Pacific/Auckland npx tsx tests/calendar.test.ts | tail -1
+if [ -n "${SC_RELEASE_TAG:-}" ]; then [ "v$V" = "$SC_RELEASE_TAG" ] || { echo "app.json version v$V does not match SC_RELEASE_TAG" >&2; exit 1; }; fi
+npx tsc --noEmit -p . && npx tsx tests/transfer.test.ts | tail -1 && npx tsx tests/logic.test.ts | tail -1 && npx tsx tests/stats.test.ts | tail -1 && TZ=Pacific/Auckland npx tsx tests/stats.test.ts | tail -1 && npx tsx tests/trash.test.ts | tail -1 && TZ=Pacific/Auckland npx tsx tests/trash.test.ts | tail -1 && npx tsx tests/mascot.test.ts | tail -1 && npx tsx tests/theme.test.ts | tail -1 && npx tsx tests/update.test.ts | tail -1 && npx tsx tests/apkIntegrity.test.ts | tail -1 && npx tsx tests/calendar.test.ts | tail -1 && TZ=Pacific/Auckland npx tsx tests/calendar.test.ts | tail -1
 if [ "$FLAVOR" = personal ]; then KSREL=$(jq -r '.android.personalKeystore//"android/keys/swipeclean.keystore"' "$CFG"); else KSREL=$(jq -r '.android.releaseKeystore//empty' "$CFG"); fi
 case "$KSREL" in /*) KS=$KSREL;; "") KS=;; *) KS=$REPO/$KSREL;; esac
 [ "$CFG" = "$REPO/config.local.json" ] && [ -n "$KS" ] && [ -f "$KS" ] || { echo "Checks passed. A signed APK needs the real config.local.json and the keystore named by android.releaseKeystore (not in git); stopping before the release build." >&2; exit 2; }
@@ -65,7 +71,7 @@ cd android
 sed -i -E "s/versionCode [0-9]+$/versionCode ${AJ##*:}/; s/versionName \"[^\"]+\"/versionName \"$V\"/" app/build.gradle
 ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,x86_64 -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m" --max-workers=3 -Pkotlin.compiler.execution.strategy=in-process --no-daemon
 OUT=app/build/outputs/apk/release/app-release.apk
-mkdir -p $ROOT/dist && cp $OUT $ROOT/dist/SwipeClean-v$V.apk
-$ANDROID_HOME/build-tools/37.0.0/apksigner verify --print-certs $ROOT/dist/SwipeClean-v$V.apk | grep -E "certificate (DN|SHA-256)"
+mkdir -p $ROOT/dist && cp $OUT $ROOT/dist/SwipeClean-v$V$SUFFIX.apk
+$ANDROID_HOME/build-tools/37.0.0/apksigner verify --print-certs $ROOT/dist/SwipeClean-v$V$SUFFIX.apk | grep -E "certificate (DN|SHA-256)"
 ls -la $ROOT/dist
 echo BUILD_OK
