@@ -36,9 +36,23 @@ class SwipeCleanMediaModule : Module() {
   private var pendingOpen: Promise? = null; private var openMax: Int = 0
   private val REQ_SAVE = 0x5C1F
   private val REQ_OPEN = 0x5C20
+  private val THUMB_CACHE_MAX = 500L * 1024 * 1024
+  private val THUMB_CACHE_TARGET = 400L * 1024 * 1024
 
   private val cr get() = requireNotNull(appContext.reactContext).contentResolver
   private val cacheDir get() = File(requireNotNull(appContext.reactContext).cacheDir, "sc-thumbs").apply { mkdirs() }
+  private val pruned = java.util.concurrent.atomic.AtomicBoolean(false)
+  /** Once per app start: drop old-scheme cache files and keep the thumbnail cache under THUMB_CACHE_MAX (cache only). */
+  private fun pruneThumbsOnce() {
+    if (!pruned.compareAndSet(false, true)) return
+    try { ThumbCache.prune(cacheDir, THUMB_CACHE_MAX, THUMB_CACHE_TARGET) } catch (e: Exception) { }
+  }
+
+  /** The item's date_modified (seconds), so an edited photo/video gets a new cache file. 0 if unknown. */
+  private fun modifiedOf(u: Uri): Long = try {
+    cr.query(u, arrayOf("date_modified"), null, null, null)?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L } ?: 0L
+  } catch (e: Exception) { 0L }
+
 
   private fun collections(): List<Pair<String, Uri>> {
     val vol = if (Build.VERSION.SDK_INT >= 29) MediaStore.VOLUME_EXTERNAL else "external"
@@ -176,15 +190,20 @@ class SwipeCleanMediaModule : Module() {
 
     /** Small on-device thumbnail (cached file) for grids and video posters. */
     AsyncFunction("thumbnail") { uri: String, size: Int ->
-      val f = File(cacheDir, "t" + uri.hashCode().toString(16) + "_" + size + ".jpg")
-      if (f.exists() && f.length() > 0) return@AsyncFunction "file://" + f.absolutePath
-      val bmp: Bitmap = if (Build.VERSION.SDK_INT >= 29) cr.loadThumbnail(Uri.parse(uri), Size(size, size), null)
+      pruneThumbsOnce()
+      val u = Uri.parse(uri)
+      val f = File(cacheDir, ThumbCache.cacheName(uri, size, modifiedOf(u)))
+      if (f.exists() && f.length() > 0) { f.setLastModified(System.currentTimeMillis()); return@AsyncFunction "file://" + f.absolutePath }
+      val bmp: Bitmap = if (Build.VERSION.SDK_INT >= 29) cr.loadThumbnail(u, Size(size, size), null)
         else {
-          val id = Uri.parse(uri).lastPathSegment!!.toLong()
+          val id = u.lastPathSegment!!.toLong()
           if (uri.contains("/video/")) MediaStore.Video.Thumbnails.getThumbnail(cr, id, MediaStore.Video.Thumbnails.MINI_KIND, null)
           else MediaStore.Images.Thumbnails.getThumbnail(cr, id, MediaStore.Images.Thumbnails.MINI_KIND, null)
         }
-      FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+      // Write to a temp file, then rename, so a half-written thumbnail is never served as a finished one.
+      val tmp = File(cacheDir, f.name + "." + Thread.currentThread().id + ".part")
+      FileOutputStream(tmp).use { bmp.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+      if (!tmp.renameTo(f)) { tmp.delete(); if (!f.exists()) throw IllegalStateException("Could not save the thumbnail") }
       "file://" + f.absolutePath
     }
 
