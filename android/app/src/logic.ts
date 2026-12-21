@@ -79,11 +79,51 @@ function flatGroups(groups: Media[][], label: (g: Media[], gi: number) => string
   return { ids, labels };
 }
 
+/** Decks whose membership and order depend on neighbouring items, so a removal can regroup them (split a moment, drop a look-alike pair, end a stretch). */
+const GROUPED_DECKS = new Set(['days', 'otd', 'moments', 'stretches', 'lookalikes']);
+
+/**
+ * Incremental update after items left the library (moved to trash / deleted), instead of rebuilding and re-sorting all decks.
+ * Only valid when the new library is the old one minus some items (no new or changed items), which onlyRemovals checks.
+ * - Plain sort decks (size, oldest, kinds, folders) and their labels don't depend on other items: removed ids are dropped.
+ * - Grouped decks (days, on this day, moments, stretches, look-alikes) are rebuilt from the remaining items, because a
+ *   removal can split a group, reorder groups (newest first) or drop a look-alike pair.
+ * - Folder decks are re-ordered by remaining count, as a rebuild would (folders with equal counts keep their earlier order).
+ */
+export function removeFromDecks(decks: Deck[], live: Media[], now = Date.now()): Deck[] {
+  const liveIds = new Set(live.map(m => m.id));
+  if (decks.every(d => d.ids.every(id => liveIds.has(id)))) return decks; // nothing left the library
+  const fresh = new Map(buildDecks(live, now, true).map(d => [d.id, d]));
+  const out: Deck[] = []; const placed = new Set<string>();
+  for (const d of decks) {
+    if (GROUPED_DECKS.has(d.id)) { const f = fresh.get(d.id); if (f) out.push(f); placed.add(d.id); continue; }
+    const ids = d.ids.every(id => liveIds.has(id)) ? d.ids : d.ids.filter(id => liveIds.has(id));
+    if (!ids.length) continue;
+    if (ids === d.ids) { out.push(d); continue; }
+    const labels = d.labels ? Object.fromEntries(ids.filter(id => id in d.labels!).map(id => [id, d.labels![id]])) : undefined;
+    out.push(labels ? { ...d, ids, labels } : { ...d, ids });
+  }
+  // a grouped deck that wasn't there before can't appear after removals, but keep the rebuild's order if it did
+  for (const [id, f] of fresh) if (!placed.has(id)) out.push(f);
+  const order = new Map(buildOrder(fresh).map((id, i) => [id, i]));
+  out.sort((a, b) => (order.get(a.id) ?? 99) - (order.get(b.id) ?? 99));
+  const folders = out.filter(d => d.group === 'folders').sort((a, b) => b.ids.length - a.ids.length);
+  let fi = 0; return out.map(d => d.group === 'folders' ? folders[fi++] : d);
+}
+const DECK_ORDER = ['size', 'days', 'otd', 'moments', 'stretches', 'lookalikes', 'videos', 'screenrec', 'screenshots', 'messaging', 'camera', 'oldest'];
+function buildOrder(fresh: Map<string, Deck>) { return DECK_ORDER.concat([...fresh.keys()].filter(k => !DECK_ORDER.includes(k))); }
+/** True when every item in next was in prev with the same object (nothing added, reloaded or edited). */
+export function onlyRemovals<T extends { id: string }>(prev: ReadonlyMap<string, T> | null, next: readonly T[]): boolean {
+  if (!prev || next.length > prev.size) return false;
+  for (const m of next) if (prev.get(m.id) !== m) return false;
+  return true;
+}
+
 /** Builds all decks. Photos and videos are mixed everywhere except the Videos/Screen-recordings kinds. */
-export function buildDecks(items: Media[], now = Date.now()): Deck[] {
+export function buildDecks(items: Media[], now = Date.now(), groupedOnly = false): Deck[] {
   const decks: Deck[] = [];
   const add = (d: Deck) => { if (d.ids.length) decks.push(d); };
-  add({ id: 'size', title: 'Sort by size', subtitle: 'Everything, largest files first', ids: items.slice().sort(bySizeDesc).map(m => m.id), group: 'main' });
+  if (!groupedOnly) add({ id: 'size', title: 'Sort by size', subtitle: 'Everything, largest files first', ids: items.slice().sort(bySizeDesc).map(m => m.id), group: 'main' });
   const days = moments(items, 24 * 3600000); // day change only
   add({ id: 'days', title: 'By day', subtitle: 'Newest day first', ...flatGroups(days, g => fmtDay(g[0].takenAt)), group: 'main' });
   const otd = onThisDay(items, now);
@@ -95,16 +135,16 @@ export function buildDecks(items: Media[], now = Date.now()): Deck[] {
   add({ id: 'stretches', title: 'Busy stretches', subtitle: 'Several busy days in a row (often trips). Time-based only', ...flatGroups(st.map(s => s.items), g => `${fmtShortDay(g[0].takenAt)}–${fmtShortDay(g[g.length - 1].takenAt)}`), group: 'moments' });
   const la = lookAlikes(items);
   add({ id: 'lookalikes', title: 'Bursts & look-alikes', subtitle: 'Shots taken seconds apart. Compare them side by side', ...flatGroups(la, (_, gi) => `Group ${gi + 1}`), group: 'moments', compare: true });
-  add({ id: 'videos', title: 'Videos', subtitle: 'Largest first', ids: items.filter(m => m.type === 'VIDEO').sort(bySizeDesc).map(m => m.id), group: 'kinds' });
-  add({ id: 'screenrec', title: 'Screen recordings', subtitle: 'Largest first', ids: items.filter(isScreenRecording).sort(bySizeDesc).map(m => m.id), group: 'kinds' });
-  add({ id: 'screenshots', title: 'Screenshots', subtitle: 'Newest first', ids: items.filter(isScreenshot).sort(newest).map(m => m.id), group: 'kinds' });
-  const msg = items.filter(m => messagingApp(m));
+  if (!groupedOnly) add({ id: 'videos', title: 'Videos', subtitle: 'Largest first', ids: items.filter(m => m.type === 'VIDEO').sort(bySizeDesc).map(m => m.id), group: 'kinds' });
+  if (!groupedOnly) add({ id: 'screenrec', title: 'Screen recordings', subtitle: 'Largest first', ids: items.filter(isScreenRecording).sort(bySizeDesc).map(m => m.id), group: 'kinds' });
+  if (!groupedOnly) add({ id: 'screenshots', title: 'Screenshots', subtitle: 'Newest first', ids: items.filter(isScreenshot).sort(newest).map(m => m.id), group: 'kinds' });
+  const msg = groupedOnly ? [] : items.filter(m => messagingApp(m));
   add({ id: 'messaging', title: 'Messaging apps', subtitle: 'WhatsApp, Telegram, Signal and others. Largest first', ids: msg.sort(bySizeDesc).map(m => m.id),
     labels: Object.fromEntries(msg.map(m => [m.id, messagingApp(m)!])), group: 'kinds' });
-  add({ id: 'camera', title: 'Camera', subtitle: 'Newest first', ids: items.filter(isCamera).sort(newest).map(m => m.id), group: 'kinds' });
-  add({ id: 'oldest', title: 'Oldest first', subtitle: 'Everything, from the very beginning', ids: items.slice().sort((a, b) => a.takenAt - b.takenAt).map(m => m.id), group: 'main' });
+  if (!groupedOnly) add({ id: 'camera', title: 'Camera', subtitle: 'Newest first', ids: items.filter(isCamera).sort(newest).map(m => m.id), group: 'kinds' });
+  if (!groupedOnly) add({ id: 'oldest', title: 'Oldest first', subtitle: 'Everything, from the very beginning', ids: items.slice().sort((a, b) => a.takenAt - b.takenAt).map(m => m.id), group: 'main' });
   // folders (Android "buckets")
-  const byBucket = new Map<string, Media[]>(); for (const m of items) { const b = m.bucket || 'Other'; (byBucket.get(b) || byBucket.set(b, []).get(b)!).push(m); }
+  const byBucket = new Map<string, Media[]>(); for (const m of groupedOnly ? [] : items) { const b = m.bucket || 'Other'; (byBucket.get(b) || byBucket.set(b, []).get(b)!).push(m); }
   [...byBucket.entries()].sort((a, b) => b[1].length - a[1].length).forEach(([b, its]) =>
     add({ id: 'folder:' + b, title: b, subtitle: 'Folder · newest first', ids: its.sort(newest).map(m => m.id), group: 'folders' }));
   return decks;

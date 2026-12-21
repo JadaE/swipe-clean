@@ -1,3 +1,5 @@
+/* Browser demo only (JC-413 item 7). Its deck/sort logic is a separate copy of android/app/src/logic.ts and can drift;
+   the Android app is the source of truth. The Google Photos part is on hold. */
 /* Swipe Clean v0.01: a private, client-only swipe sorter for Google Photos.
    No backend. Read-only Picker API scope only. The app can never delete anything. */
 (() => {

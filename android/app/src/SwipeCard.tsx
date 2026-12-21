@@ -7,6 +7,11 @@ import { DARK as C, DARK_G as G } from './theme';
 import { thumb } from './media';
 import { Media, fmtBytes, fmtDay, fmtTime, fmtDur, fmtRes } from './logic';
 
+/** Short spoken description of an item for screen readers: "Photo IMG_1.jpg, Dec 3, 2025" / "Video VID_2.mp4, …". */
+export function itemName(m: Media) { return `${m.type === 'VIDEO' ? 'Video' : 'Photo'}${m.filename ? ' ' + m.filename : ''}, ${fmtDay(m.takenAt)}`; }
+/** TalkBack / VoiceOver actions offered on the top card, so a choice never needs the swipe gesture. */
+export const CARD_ACTIONS = [{ name: 'keep', label: 'Keep on phone' }, { name: 'remove', label: 'Add to Remove pile' }, { name: 'later', label: 'Decide later' }];
+
 const W = Dimensions.get('window').width;
 export type CardHandle = { fling: (d: 'remove' | 'keep' | 'later') => void };
 
@@ -52,8 +57,8 @@ function Poster({ uri }: { uri: string }) {
   return src ? <Image source={{ uri: src }} style={{ flex: 1 }} resizeMode="contain" /> : <View style={{ flex: 1 }} />;
 }
 
-type Props = { item: Media; top: boolean; label?: string; recent: boolean; soundOn: boolean; onSound: (on: boolean) => void; onDecide: (d: 'remove' | 'keep' | 'later') => void };
-export const SwipeCard = forwardRef<CardHandle, Props>(function SwipeCard({ item, top, label, recent, soundOn, onSound, onDecide }, ref) {
+type Props = { item: Media; top: boolean; label?: string; recent: boolean; soundOn: boolean; onSound: (on: boolean) => void; onDecide: (d: 'remove' | 'keep' | 'later') => void; allowLater?: boolean };
+export const SwipeCard = forwardRef<CardHandle, Props>(function SwipeCard({ item, top, label, recent, soundOn, onSound, onDecide, allowLater = true }, ref) {
   const pos = useRef(new Animated.ValueXY()).current;
   const done = useRef(false);
   const decideRef = useRef(onDecide); decideRef.current = onDecide;
@@ -82,6 +87,11 @@ export const SwipeCard = forwardRef<CardHandle, Props>(function SwipeCard({ item
   const meta = [fmtDay(item.takenAt) + ', ' + fmtTime(item.takenAt), fmtBytes(item.size), item.type === 'VIDEO' && item.durationMs ? fmtDur(item.durationMs) : null, fmtRes(item), item.bucket].filter(Boolean).join(' · ');
   return (
     <Animated.View {...(top ? pan.panHandlers : {})}
+      // Not marked accessible: that would merge the video controls into one node and hide them from TalkBack.
+      accessibilityLabel={top ? `${itemName(item)}. ${fmtBytes(item.size)}${label ? '. ' + label : ''}. Swipe right to keep, swipe left to add to the Remove pile.` : undefined}
+      accessibilityActions={top ? CARD_ACTIONS.filter(a => allowLater || a.name !== 'later') : undefined}
+      onAccessibilityAction={top ? e => { const n = e.nativeEvent.actionName; if (n === 'keep' || n === 'remove' || (n === 'later' && allowLater)) fling(n); } : undefined}
+      importantForAccessibility={top ? 'yes' : 'no-hide-descendants'} accessibilityElementsHidden={!top}
       style={[s.card, top ? { transform: [{ translateX: pos.x }, { translateY: pos.y }, { rotate: rot }] } : { transform: [{ scale: 0.95 }, { translateY: 10 }], opacity: 0.55 }]}>
       {item.type === 'VIDEO' ? (top ? <VideoBody uri={item.uri} soundOn={soundOn} onSound={onSound} /> : <Poster uri={item.uri} />) : <PhotoBody uri={item.uri} />}
       {top ? <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: keepO }]}><LinearGradient colors={G.keep} start={{ x: 0, y: 0.5 }} end={{ x: 1, y: 0.5 }} style={{ flex: 1 }} /></Animated.View> : null}

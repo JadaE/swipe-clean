@@ -5,7 +5,7 @@
 Swipe through your photos to decide what to keep and what to delete.
 
 - `android/` Expo / React Native Android app. It sorts photos from the device library with swipes, undo and streaks, and uses the system trash/delete dialogs. A small Kotlin module (`app/modules/swipeclean-media`) talks to MediaStore.
-- `web/` browser demo for Google Photos using the Picker API (read-only scope). It runs in demo mode until `app/config.js` has a Google OAuth `CLIENT_ID`.
+- `web/` browser demo for Google Photos using the Picker API (read-only scope). It is a demo only: its sorting logic is a separate copy of the Android app's and the Android app is the source of truth. It runs in demo mode until `app/config.js` has a Google OAuth `CLIENT_ID`.
 
 ## Run
 ```bash
